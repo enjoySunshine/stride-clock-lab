@@ -825,7 +825,8 @@
       // Determine how long to play for and where to start playing.
       var seek = Math.max(0, sound._seek > 0 ? sound._seek : self._sprite[sprite][0] / 1000);
       var duration = Math.max(0, ((self._sprite[sprite][0] + self._sprite[sprite][1]) / 1000) - seek);
-      var timeout = (duration * 1000) / Math.abs(sound._rate);
+      var rate = self._effectiveRate(sound);
+      var timeout = (duration * 1000) / Math.abs(rate);
       var start = self._sprite[sprite][0] / 1000;
       var stop = (self._sprite[sprite][0] + self._sprite[sprite][1]) / 1000;
       sound._sprite = sprite;
@@ -900,7 +901,7 @@
           node.currentTime = seek;
           node.muted = sound._muted || self._muted || Howler._muted || node.muted;
           node.volume = sound._volume * Howler.volume();
-          node.playbackRate = sound._rate;
+          node.playbackRate = self._effectiveRate(sound);
 
           // Some browsers will throw an error if this is called without user interaction.
           try {
@@ -941,7 +942,7 @@
             }
 
             // Setting rate before playing won't work in IE, so we set it again here.
-            node.playbackRate = sound._rate;
+            node.playbackRate = self._effectiveRate(sound);
 
             // If the node is still paused, then we can assume there was a playback issue.
             if (node.paused) {
@@ -1487,6 +1488,16 @@
     },
 
     /**
+     * Get the playback rate including any internal rate adjustments made by plugins.
+     * @param  {Sound} sound The sound to get the effective playback rate for.
+     * @return {Number}      The effective playback rate.
+     */
+    _effectiveRate: function(sound) {
+      var dopplerRate = sound && typeof sound._dopplerRate === 'number' ? sound._dopplerRate : 1;
+      return (sound ? sound._rate : 1) * dopplerRate;
+    },
+
+    /**
      * Get/set the playback rate of a sound. This method can optionally take 0, 1 or 2 arguments.
      *   rate() -> Returns the first sound node's current playback rate.
      *   rate(id) -> Returns the sound id's current playback rate.
@@ -1551,18 +1562,19 @@
               sound._playStart = self._webAudio ? Howler.ctx.currentTime : sound._playStart;
             }
             sound._rate = rate;
+            var effectiveRate = self._effectiveRate(sound);
 
             // Change the playback rate.
             if (self._webAudio && sound._node && sound._node.bufferSource) {
-              sound._node.bufferSource.playbackRate.setValueAtTime(rate, Howler.ctx.currentTime);
+              sound._node.bufferSource.playbackRate.setValueAtTime(effectiveRate, Howler.ctx.currentTime);
             } else if (sound._node) {
-              sound._node.playbackRate = rate;
+              sound._node.playbackRate = effectiveRate;
             }
 
             // Reset the timers.
             var seek = self.seek(id[i]);
             var duration = ((self._sprite[sound._sprite][0] + self._sprite[sound._sprite][1]) / 1000) - seek;
-            var timeout = (duration * 1000) / Math.abs(sound._rate);
+            var timeout = (duration * 1000) / Math.abs(effectiveRate);
 
             // Start a new end timer if sound is already playing.
             if (self._endTimers[id[i]] || !sound._paused) {
@@ -1680,7 +1692,7 @@
           if (self._webAudio) {
             var realTime = self.playing(id) ? Howler.ctx.currentTime - sound._playStart : 0;
             var rateSeek = sound._rateSeek ? sound._rateSeek - sound._seek : 0;
-            return sound._seek + (rateSeek + realTime * Math.abs(sound._rate));
+            return sound._seek + (rateSeek + realTime * Math.abs(self._effectiveRate(sound)));
           } else {
             return sound._node.currentTime;
           }
@@ -1978,7 +1990,7 @@
         sound._rateSeek = 0;
         sound._playStart = Howler.ctx.currentTime;
 
-        var timeout = ((sound._stop - sound._start) * 1000) / Math.abs(sound._rate);
+        var timeout = ((sound._stop - sound._start) * 1000) / Math.abs(self._effectiveRate(sound));
         self._endTimers[sound._id] = setTimeout(self._ended.bind(self, sound), timeout);
       }
 
@@ -2153,7 +2165,7 @@
         sound._node.bufferSource.loopStart = sound._start || 0;
         sound._node.bufferSource.loopEnd = sound._stop || 0;
       }
-      sound._node.bufferSource.playbackRate.setValueAtTime(sound._rate, Howler.ctx.currentTime);
+      sound._node.bufferSource.playbackRate.setValueAtTime(self._effectiveRate(sound), Howler.ctx.currentTime);
 
       return self;
     },
@@ -2220,6 +2232,7 @@
       self._loop = parent._loop;
       self._volume = parent._volume;
       self._rate = parent._rate;
+      self._dopplerRate = 1;
       self._seek = 0;
       self._paused = true;
       self._ended = true;
@@ -2294,6 +2307,7 @@
       self._loop = parent._loop;
       self._volume = parent._volume;
       self._rate = parent._rate;
+      self._dopplerRate = 1;
       self._seek = 0;
       self._rateSeek = 0;
       self._paused = true;

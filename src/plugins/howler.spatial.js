@@ -17,6 +17,8 @@
   // Setup default properties.
   HowlerGlobal.prototype._pos = [0, 0, 0];
   HowlerGlobal.prototype._orientation = [0, 0, -1, 0, 1, 0];
+  HowlerGlobal.prototype._velocity = [0, 0, 0];
+  HowlerGlobal.prototype._speedOfSound = 343.3;
 
   /** Global Methods **/
   /***************************************************************************/
@@ -64,7 +66,23 @@
     z = (typeof z !== 'number') ? self._pos[2] : z;
 
     if (typeof x === 'number') {
+      var previousPos = self._pos;
+      var previousTime = self._posTime;
+      var currentTime = Howler.ctx ? Howler.ctx.currentTime : 0;
       self._pos = [x, y, z];
+      self._posTime = currentTime;
+
+      // Infer the listener velocity from the change between position updates.
+      if (typeof previousTime === 'number' && currentTime > previousTime) {
+        var elapsed = currentTime - previousTime;
+        self._velocity = [
+          (x - previousPos[0]) / elapsed,
+          (y - previousPos[1]) / elapsed,
+          (z - previousPos[2]) / elapsed
+        ];
+      } else if (typeof previousTime !== 'number') {
+        self._velocity = [0, 0, 0];
+      }
 
       if (typeof self.ctx.listener.positionX !== 'undefined') {
         self.ctx.listener.positionX.setTargetAtTime(self._pos[0], Howler.ctx.currentTime, 0.1);
@@ -72,6 +90,13 @@
         self.ctx.listener.positionZ.setTargetAtTime(self._pos[2], Howler.ctx.currentTime, 0.1);
       } else {
         self.ctx.listener.setPosition(self._pos[0], self._pos[1], self._pos[2]);
+      }
+
+      for (var i=0; i<self._howls.length; i++) {
+        var howl = self._howls[i];
+        for (var j=0; j<howl._sounds.length; j++) {
+          updateDopplerRate(howl, howl._sounds[j]);
+        }
       }
     } else {
       return self._pos;
@@ -130,6 +155,54 @@
     return self;
   };
 
+  /**
+   * Get/set the speed of sound used when calculating spatial Doppler shifts.
+   * @param  {Number} speed The speed of sound in the coordinate system's units.
+   * @return {Howler/Number} Self or current speed of sound.
+   */
+  HowlerGlobal.prototype.speedOfSound = function(speed) {
+    var self = this;
+
+    if (typeof speed === 'number' && speed > 0) {
+      self._speedOfSound = speed;
+      for (var i=0; i<self._howls.length; i++) {
+        var howl = self._howls[i];
+        if (howl._speedOfSound === null) {
+          for (var j=0; j<howl._sounds.length; j++) {
+            updateDopplerRate(howl, howl._sounds[j]);
+          }
+        }
+      }
+      return self;
+    }
+
+    return self._speedOfSound;
+  };
+
+  /**
+   * Get/set the velocity of the listener in 3D cartesian space.
+   * @param  {Number} x The x-velocity of the listener.
+   * @param  {Number} y The y-velocity of the listener.
+   * @param  {Number} z The z-velocity of the listener.
+   * @return {Howler/Array}   Self or current listener velocity.
+   */
+  HowlerGlobal.prototype.velocity = function(x, y, z) {
+    var self = this;
+
+    if (typeof x === 'number') {
+      self._velocity = [x, typeof y === 'number' ? y : 0, typeof z === 'number' ? z : 0];
+      for (var i=0; i<self._howls.length; i++) {
+        var howl = self._howls[i];
+        for (var j=0; j<howl._sounds.length; j++) {
+          updateDopplerRate(howl, howl._sounds[j]);
+        }
+      }
+      return self;
+    }
+
+    return self._velocity;
+  };
+
   /** Group Methods **/
   /***************************************************************************/
 
@@ -156,6 +229,9 @@
         refDistance: typeof o.refDistance !== 'undefined' ? o.refDistance : 1,
         rolloffFactor: typeof o.rolloffFactor !== 'undefined' ? o.rolloffFactor : 1
       };
+      self._speedOfSound = typeof o.speedOfSound === 'number' ? o.speedOfSound : null;
+      self._dopplerRate = typeof o.dopplerRate === 'number' ? o.dopplerRate : 1;
+      self._velocity = o.velocity || [0, 0, 0];
 
       // Setup event listeners.
       self._onstereo = o.onstereo ? [{fn: o.onstereo}] : [];
@@ -300,7 +376,23 @@
 
       if (sound) {
         if (typeof x === 'number') {
+          var previousPos = sound._pos;
+          var previousTime = sound._posTime;
+          var currentTime = Howler.ctx ? Howler.ctx.currentTime : 0;
           sound._pos = [x, y, z];
+          sound._posTime = currentTime;
+
+          // Infer the source velocity from the change between position updates.
+          if (previousPos && typeof previousTime === 'number' && currentTime > previousTime) {
+            var elapsed = currentTime - previousTime;
+            sound._velocity = [
+              (x - previousPos[0]) / elapsed,
+              (y - previousPos[1]) / elapsed,
+              (z - previousPos[2]) / elapsed
+            ];
+          } else if (!previousPos) {
+            sound._velocity = [0, 0, 0];
+          }
 
           if (sound._node) {
             // Check if there is a panner setup and create a new one if not.
@@ -315,12 +407,66 @@
             } else {
               sound._panner.setPosition(x, y, z);
             }
+
+            updateDopplerRate(self, sound);
           }
 
           self._emit('pos', sound._id);
         } else {
           return sound._pos;
         }
+      }
+    }
+
+    return self;
+  };
+
+  /**
+   * Get/set the speed of sound used by this Howl group when calculating Doppler shifts.
+   * @param  {Number} speed The speed of sound in the coordinate system's units.
+   * @return {Howl/Number} Self or current speed of sound.
+   */
+  Howl.prototype.speedOfSound = function(speed) {
+    var self = this;
+
+    if (typeof speed === 'number' && speed > 0) {
+      self._speedOfSound = speed;
+      for (var i=0; i<self._sounds.length; i++) {
+        updateDopplerRate(self, self._sounds[i]);
+      }
+      return self;
+    }
+
+    return typeof self._speedOfSound === 'number' ? self._speedOfSound : Howler._speedOfSound;
+  };
+
+  /**
+   * Get/set the 3D velocity of the audio source for this sound or group.
+   * @param  {Number} x  The x-velocity of the audio source.
+   * @param  {Number} y  The y-velocity of the audio source.
+   * @param  {Number} z  The z-velocity of the audio source.
+   * @param  {Number} id (optional) The sound ID. If none is passed, all in group will be updated.
+   * @return {Howl/Array}    Returns self or the current 3D velocity: [x, y, z].
+   */
+  Howl.prototype.velocity = function(x, y, z, id) {
+    var self = this;
+
+    if (!self._webAudio) {
+      return self;
+    }
+
+    if (typeof x !== 'number') {
+      id = typeof x === 'undefined' ? id : x;
+      var sound = typeof id !== 'undefined' ? self._soundById(parseInt(id, 10)) : (self._sounds[0] || null);
+      return sound ? sound._velocity : [0, 0, 0];
+    }
+
+    var ids = self._getSoundIds(id);
+    for (var i=0; i<ids.length; i++) {
+      sound = self._soundById(ids[i]);
+      if (sound) {
+        sound._velocity = [x, typeof y === 'number' ? y : 0, typeof z === 'number' ? z : 0];
+        updateDopplerRate(self, sound);
       }
     }
 
@@ -560,6 +706,9 @@
       self._stereo = parent._stereo;
       self._pos = parent._pos;
       self._pannerAttr = parent._pannerAttr;
+      self._velocity = parent._velocity;
+      self._posTime = Howler.ctx ? Howler.ctx.currentTime : 0;
+      self._dopplerRate = parent._dopplerRate;
 
       // Complete initilization with howler.js core Sound's init function.
       _super.call(this);
@@ -588,6 +737,9 @@
       self._stereo = parent._stereo;
       self._pos = parent._pos;
       self._pannerAttr = parent._pannerAttr;
+      self._velocity = parent._velocity;
+      self._posTime = Howler.ctx ? Howler.ctx.currentTime : 0;
+      self._dopplerRate = parent._dopplerRate;
 
       // If a stereo or position was specified, set it up.
       if (self._stereo) {
@@ -608,6 +760,71 @@
 
   /** Helper Methods **/
   /***************************************************************************/
+
+  /**
+   * Calculate and apply the spatial Doppler rate for a sound.
+   * @param {Howl} parent The sound's parent Howl.
+   * @param {Sound} sound The sound to update.
+   */
+  var updateDopplerRate = function(parent, sound) {
+    if (!sound._pos || !sound._node) {
+      return;
+    }
+
+    var sourceVelocity = sound._velocity || [0, 0, 0];
+    var listenerVelocity = Howler._velocity || [0, 0, 0];
+    var relativePosition = [
+      sound._pos[0] - Howler._pos[0],
+      sound._pos[1] - Howler._pos[1],
+      sound._pos[2] - Howler._pos[2]
+    ];
+    var distance = Math.sqrt(
+      relativePosition[0] * relativePosition[0] +
+      relativePosition[1] * relativePosition[1] +
+      relativePosition[2] * relativePosition[2]
+    );
+
+    var rate = 1;
+    if (distance > 0) {
+      var direction = [
+        relativePosition[0] / distance,
+        relativePosition[1] / distance,
+        relativePosition[2] / distance
+      ];
+      var dot = function(a, b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      };
+      var speedOfSound = parent.speedOfSound();
+      var numerator = speedOfSound + dot(listenerVelocity, direction);
+      var denominator = speedOfSound + dot(sourceVelocity, direction);
+      rate = denominator > 0 ? numerator / denominator : 1;
+    }
+
+    if (rate === sound._dopplerRate) {
+      return;
+    }
+
+    var playing = parent.playing(sound._id);
+    if (playing) {
+      sound._rateSeek = parent.seek(sound._id);
+      sound._playStart = Howler.ctx.currentTime;
+    }
+
+    sound._dopplerRate = rate;
+    var effectiveRate = parent._effectiveRate(sound);
+
+    if (sound._node.bufferSource) {
+      sound._node.bufferSource.playbackRate.setValueAtTime(effectiveRate, Howler.ctx.currentTime);
+    }
+
+    if (playing) {
+      var seek = parent.seek(sound._id);
+      var duration = ((parent._sprite[sound._sprite][0] + parent._sprite[sound._sprite][1]) / 1000) - seek;
+      var timeout = (duration * 1000) / Math.abs(effectiveRate);
+      parent._clearTimer(sound._id);
+      parent._endTimers[sound._id] = setTimeout(parent._ended.bind(parent, sound), timeout);
+    }
+  };
 
   /**
    * Create a new panner node and save it on the sound.
